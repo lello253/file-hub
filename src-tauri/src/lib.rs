@@ -1,16 +1,20 @@
 mod android_bridge;
 mod commands;
+mod converter;
 mod indexer;
 mod models;
 
+use converter::ConverterState;
 use indexer::FileHubState;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let state = FileHubState::initialize();
+    let converter_state = ConverterState::initialize(&state.storage_root);
 
     tauri::Builder::default()
         .manage(state)
+        .manage(converter_state)
         .setup(|app| {
             if cfg!(debug_assertions) {
                 app.handle().plugin(
@@ -39,6 +43,15 @@ pub fn run() {
             commands::rename_file,
             commands::create_folder,
             commands::open_file_native,
+            converter::get_converter_settings,
+            converter::save_converter_settings,
+            converter::test_remote_server,
+            converter::get_convert_capabilities,
+            converter::start_convert_job,
+            converter::start_link_job,
+            converter::cancel_convert_job,
+            converter::read_text_for_convert,
+            converter::save_svg_png,
         ])
         .run(tauri::generate_context!())
         .expect("error while building File Hub Tauri application");

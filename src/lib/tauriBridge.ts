@@ -1,11 +1,20 @@
 import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
+  ConvertCapabilities,
+  ConverterSettings,
+  ConvertJobRequest,
+  ConvertJobResult,
+  ConvertOption,
+  ConvertProgressEvent,
   DirectoryListing,
   FileCategory,
   FileEntry,
   FileOperationResult,
   FileSource,
+  LinkJobRequest,
   PermissionStatus,
+  ServerHealthResult,
   StorageStats,
 } from '../types/fileHub';
 
@@ -447,4 +456,337 @@ export const fileHubApi = {
       message: `Intent Android simulato: apertura di "${name}"`,
     };
   },
+
+  // ==========================================================================
+  // MORPH Converter Engine API (Rust Pure Local + Debian LAN Offload)
+  // ==========================================================================
+  async getConverterSettings(): Promise<ConverterSettings> {
+    if (isTauriRuntime()) {
+      return invoke<ConverterSettings>('get_converter_settings');
+    }
+    return { ...mockConverterSettings };
+  },
+
+  async saveConverterSettings(settings: ConverterSettings): Promise<ConverterSettings> {
+    if (isTauriRuntime()) {
+      return invoke<ConverterSettings>('save_converter_settings', { settings });
+    }
+    mockConverterSettings = { ...settings };
+    return { ...mockConverterSettings };
+  },
+
+  async testRemoteServer(url: string, apiKey?: string): Promise<ServerHealthResult> {
+    if (isTauriRuntime()) {
+      return invoke<ServerHealthResult>('test_remote_server', {
+        url,
+        apiKey: apiKey || null,
+      });
+    }
+    const clean = url.trim();
+    if (!clean) {
+      return {
+        online: false,
+        url: '',
+        message: 'Inserisci l’indirizzo del server Debian (es. http://192.168.1.50:8787)',
+        capabilities: [],
+      };
+    }
+    return {
+      online: true,
+      url: clean,
+      message: 'Simulazione browser: server Debian raggiungibile',
+      capabilities: ['yt-dlp', 'ffmpeg', 'libreoffice', '7z', 'pillow-heif', 'pymupdf'],
+    };
+  },
+
+  async getConvertCapabilities(files: string[]): Promise<ConvertCapabilities> {
+    if (isTauriRuntime()) {
+      return invoke<ConvertCapabilities>('get_convert_capabilities', { files });
+    }
+    return buildMockCapabilities(files);
+  },
+
+  async startConvertJob(req: ConvertJobRequest): Promise<ConvertJobResult> {
+    if (isTauriRuntime()) {
+      return invoke<ConvertJobResult>('start_convert_job', { req });
+    }
+    return runMockConvertJob(req);
+  },
+
+  async startLinkJob(req: LinkJobRequest): Promise<ConvertJobResult> {
+    if (isTauriRuntime()) {
+      return invoke<ConvertJobResult>('start_link_job', { req });
+    }
+    return runMockLinkJob(req);
+  },
+
+  async cancelConvertJob(jobId: string): Promise<boolean> {
+    if (isTauriRuntime()) {
+      return invoke<boolean>('cancel_convert_job', { jobId });
+    }
+    mockCancelledJobs.add(jobId);
+    return true;
+  },
+
+  async readTextForConvert(path: string): Promise<string> {
+    if (isTauriRuntime()) {
+      return invoke<string>('read_text_for_convert', { path });
+    }
+    return '<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><rect width="512" height="512" fill="#38bdf8"/></svg>';
+  },
+
+  async saveSvgPng(
+    jobId: string,
+    sourcePath: string,
+    pngBytes: number[],
+    suffix: string,
+    outputMode?: 'converted_folder' | 'same_as_source',
+  ): Promise<ConvertJobResult> {
+    if (isTauriRuntime()) {
+      return invoke<ConvertJobResult>('save_svg_png', {
+        jobId,
+        sourcePath,
+        pngBytes,
+        suffix,
+        outputMode: outputMode ?? null,
+      });
+    }
+    const outPath = `${MOCK_ROOT}/Download/FileHub Converted/vector${suffix}.png`;
+    mockNodes.unshift({ path: outPath, isDir: false, size: pngBytes.length, modifiedAt: Date.now() });
+    return {
+      jobId,
+      outputs: [outPath],
+      primaryOutput: outPath,
+      note: 'SVG esportato in PNG trasparente',
+      engine: 'local',
+      outputBytes: pngBytes.length,
+    };
+  },
+
+  async onConvertProgress(cb: (ev: ConvertProgressEvent) => void): Promise<UnlistenFn> {
+    if (isTauriRuntime()) {
+      return listen<ConvertProgressEvent>('convert-progress', (event) => {
+        cb(event.payload);
+      });
+    }
+    mockProgressListeners.add(cb);
+    return () => {
+      mockProgressListeners.delete(cb);
+    };
+  },
 };
+
+// ============================================================================
+// Browser Preview Mock Helpers for MORPH Converter
+// ============================================================================
+let mockConverterSettings: ConverterSettings = {
+  outputMode: 'converted_folder',
+  customOutputDir: '',
+  remoteServerUrl: '',
+  remoteApiKey: '',
+};
+
+const mockCancelledJobs = new Set<string>();
+const mockProgressListeners = new Set<(ev: ConvertProgressEvent) => void>();
+
+function emitMockProgress(ev: ConvertProgressEvent) {
+  mockProgressListeners.forEach((fn) => fn(ev));
+}
+
+function buildMockCapabilities(files: string[]): ConvertCapabilities {
+  const defaultOutputDir = `${MOCK_ROOT}/Download/FileHub Converted`;
+  const remoteConfigured = Boolean(mockConverterSettings.remoteServerUrl.trim());
+  if (files.length === 0) {
+    return { category: 'empty', primaryExt: '', options: [], defaultOutputDir, remoteConfigured };
+  }
+  const first = files[0].toLowerCase();
+  const ext = first.endsWith('.tar.gz')
+    ? 'tar.gz'
+    : first.includes('.')
+      ? first.slice(first.lastIndexOf('.') + 1)
+      : '';
+  const multi = files.length > 1;
+  const opt = (
+    id: string,
+    label: string,
+    targetExt: string,
+    engine: 'local' | 'remote',
+    category: string,
+    description: string,
+    extra: Partial<ConvertOption> = {},
+  ): ConvertOption => ({
+    id,
+    label,
+    targetExt,
+    engine,
+    category,
+    description,
+    supportsQuality: false,
+    supportsResize: false,
+    supportsPageRange: false,
+    supportsRotateAngle: false,
+    supportsArchiveLevel: false,
+    requiresMulti: false,
+    ...extra,
+  });
+
+  if (['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'tif', 'tiff', 'ico'].includes(ext)) {
+    return {
+      category: 'image',
+      primaryExt: ext,
+      defaultOutputDir,
+      remoteConfigured,
+      options: [
+        ...(['webp', 'jpg', 'png', 'bmp', 'tiff', 'gif']
+          .filter((f) => multi || f !== ext)
+          .map((f) =>
+            opt(f, f.toUpperCase(), f, 'local', 'image', `Conversione locale in ${f.toUpperCase()}`, {
+              supportsQuality: ['jpg', 'png', 'webp'].includes(f),
+              supportsResize: true,
+            }),
+          )),
+        opt('ico', 'ICO', 'ico', 'local', 'image', 'Icona multi-risoluzione (16–256 px)'),
+        opt('images_to_pdf', 'PDF', 'pdf', 'local', 'image', 'Esporta in PDF', {
+          supportsQuality: true,
+          supportsResize: true,
+        }),
+        opt('strip_exif', 'Rimuovi EXIF', ext, 'local', 'image', 'Rimuove metadati EXIF/GPS', {
+          supportsQuality: true,
+        }),
+        opt('zip_compress', 'ZIP', 'zip', 'local', 'archive', 'Comprimi in .ZIP', {
+          supportsArchiveLevel: true,
+        }),
+      ],
+    };
+  }
+  if (ext === 'pdf') {
+    return {
+      category: 'pdf',
+      primaryExt: 'pdf',
+      defaultOutputDir,
+      remoteConfigured,
+      options: [
+        ...(multi
+          ? [opt('pdf_merge', 'Unisci PDF', 'pdf', 'local', 'pdf', 'Unisci i PDF selezionati', { requiresMulti: true })]
+          : []),
+        opt('pdf_extract', 'Estrai pagine', 'pdf', 'local', 'pdf', 'Estrai intervallo pagine', {
+          supportsPageRange: true,
+        }),
+        opt('pdf_rotate', 'Ruota PDF', 'pdf', 'local', 'pdf', 'Ruota pagine 90/180/270°', {
+          supportsPageRange: true,
+          supportsRotateAngle: true,
+        }),
+        opt('remote_pdf_compress', 'Comprimi (Server)', 'pdf', 'remote', 'pdf', 'Compressione scansioni su Debian', {
+          supportsQuality: true,
+        }),
+        opt('zip_compress', 'ZIP', 'zip', 'local', 'archive', 'Comprimi in .ZIP', { supportsArchiveLevel: true }),
+      ],
+    };
+  }
+  if (['zip', 'tar', 'tar.gz', 'tgz', 'gz'].includes(ext)) {
+    return {
+      category: 'archive',
+      primaryExt: ext,
+      defaultOutputDir,
+      remoteConfigured,
+      options: [
+        opt('archive_extract', 'Estrai', '', 'local', 'archive', 'Estrae in cartella pulita'),
+        opt('archive_to_zip', 'Converti → ZIP', 'zip', 'local', 'archive', 'Riconverte in .ZIP', {
+          supportsArchiveLevel: true,
+        }),
+        opt('archive_to_tar_gz', 'Converti → TAR.GZ', 'tar.gz', 'local', 'archive', 'Riconverte in .TAR.GZ', {
+          supportsArchiveLevel: true,
+        }),
+      ],
+    };
+  }
+  if (['mp4', 'mkv', 'mov', 'webm', 'avi'].includes(ext)) {
+    return {
+      category: 'video',
+      primaryExt: ext,
+      defaultOutputDir,
+      remoteConfigured,
+      options: [
+        opt('remote_mp4', 'MP4 (Server)', 'mp4', 'remote', 'video', 'FFmpeg H.264 su Debian', { supportsQuality: true }),
+        opt('remote_extract_mp3', 'Estrai MP3 (Server)', 'mp3', 'remote', 'video', 'Estrai audio MP3 su Debian', { supportsQuality: true }),
+        opt('remote_gif', 'GIF (Server)', 'gif', 'remote', 'video', 'GIF animata su Debian', { supportsQuality: true }),
+        opt('zip_compress', 'ZIP', 'zip', 'local', 'archive', 'Comprimi in .ZIP', { supportsArchiveLevel: true }),
+      ],
+    };
+  }
+  if (['md', 'markdown'].includes(ext)) {
+    return {
+      category: 'data',
+      primaryExt: ext,
+      defaultOutputDir,
+      remoteConfigured,
+      options: [
+        opt('html', 'HTML', 'html', 'local', 'data', 'Esporta Markdown in HTML5'),
+        opt('txt', 'TXT', 'txt', 'local', 'data', 'Testo puro'),
+        opt('remote_md_pdf', 'PDF (Server)', 'pdf', 'remote', 'data', 'PDF A4 su Debian'),
+      ],
+    };
+  }
+  return {
+    category: 'data',
+    primaryExt: ext,
+    defaultOutputDir,
+    remoteConfigured,
+    options: [
+      opt('json', 'JSON', 'json', 'local', 'data', 'Converti in JSON'),
+      opt('csv', 'CSV', 'csv', 'local', 'data', 'Converti in CSV'),
+      opt('xlsx', 'XLSX', 'xlsx', 'local', 'data', 'Converti in Excel'),
+      opt('zip_compress', 'ZIP', 'zip', 'local', 'archive', 'Comprimi in .ZIP', { supportsArchiveLevel: true }),
+    ],
+  };
+}
+
+async function runMockConvertJob(req: ConvertJobRequest): Promise<ConvertJobResult> {
+  mockCancelledJobs.delete(req.jobId);
+  for (const pct of [18, 48, 78, 95]) {
+    await new Promise((r) => setTimeout(r, 180));
+    if (mockCancelledJobs.has(req.jobId)) {
+      emitMockProgress({ jobId: req.jobId, percent: 0, detail: 'Annullato dall’utente', status: 'cancelled' });
+      throw new Error('Conversione annullata dall’utente');
+    }
+    emitMockProgress({ jobId: req.jobId, percent: pct, detail: `Conversione in ${req.targetFormat}...`, status: 'running' });
+  }
+  const srcName = req.files[0]?.split('/').pop() ?? 'file';
+  const stem = srcName.includes('.') ? srcName.slice(0, srcName.lastIndexOf('.')) : srcName;
+  const ext = req.targetFormat.toLowerCase();
+  const outPath = `${MOCK_ROOT}/Download/FileHub Converted/${stem}_converted.${ext || 'bin'}`;
+  mockNodes.unshift({ path: outPath, isDir: false, size: 1_240_000, modifiedAt: Date.now() });
+  emitMockProgress({ jobId: req.jobId, percent: 100, detail: `Convertito in ${req.targetFormat}`, status: 'done' });
+  return {
+    jobId: req.jobId,
+    outputs: [outPath],
+    primaryOutput: outPath,
+    note: `Convertito in ${req.targetFormat} (anteprima browser)`,
+    engine: req.action.startsWith('remote_') ? 'remote' : 'local',
+    outputBytes: 1_240_000,
+  };
+}
+
+async function runMockLinkJob(req: LinkJobRequest): Promise<ConvertJobResult> {
+  mockCancelledJobs.delete(req.jobId);
+  for (const pct of [20, 55, 88]) {
+    await new Promise((r) => setTimeout(r, 200));
+    if (mockCancelledJobs.has(req.jobId)) {
+      emitMockProgress({ jobId: req.jobId, percent: 0, detail: 'Annullato dall’utente', status: 'cancelled' });
+      throw new Error('Download annullato dall’utente');
+    }
+    emitMockProgress({ jobId: req.jobId, percent: pct, detail: 'Download in corso...', status: 'running' });
+  }
+  const ext = req.preset === 'direct' ? 'bin' : req.preset === 'mp4_compat' ? 'mp4' : req.preset;
+  const outPath = `${MOCK_ROOT}/Download/FileHub Converted/link_download.${ext}`;
+  mockNodes.unshift({ path: outPath, isDir: false, size: 4_200_000, modifiedAt: Date.now() });
+  emitMockProgress({ jobId: req.jobId, percent: 100, detail: 'Download completato', status: 'done' });
+  return {
+    jobId: req.jobId,
+    outputs: [outPath],
+    primaryOutput: outPath,
+    note: 'Scaricato in Download/FileHub Converted (anteprima browser)',
+    engine: mockConverterSettings.remoteServerUrl ? 'remote' : 'direct-download',
+    outputBytes: 4_200_000,
+  };
+}

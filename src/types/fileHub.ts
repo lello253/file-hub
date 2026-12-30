@@ -92,12 +92,108 @@ export type ExplorerViewMode = 'list' | 'grid';
 export type SortField = 'name' | 'modifiedAt' | 'size' | 'category';
 export type SortDirection = 'asc' | 'desc';
 
-export interface ConvertJobDraft {
+export type ConvertQuality = 'lossless' | 'balanced' | 'compact';
+export type ConvertOutputMode = 'converted_folder' | 'same_as_source';
+export type ConvertEngine = 'local' | 'remote';
+export type ConvertJobStatus = 'queued' | 'running' | 'done' | 'error' | 'cancelled';
+
+export interface ConverterSettings {
+  outputMode: ConvertOutputMode;
+  customOutputDir: string;
+  remoteServerUrl: string;
+  remoteApiKey: string;
+}
+
+export interface ConvertOption {
+  id: string;
+  label: string;
+  targetExt: string;
+  engine: ConvertEngine;
+  category: string;
+  description: string;
+  supportsQuality: boolean;
+  supportsResize: boolean;
+  supportsPageRange: boolean;
+  supportsRotateAngle: boolean;
+  supportsArchiveLevel: boolean;
+  requiresMulti: boolean;
+}
+
+export interface ConvertCapabilities {
+  category: string;
+  primaryExt: string;
+  options: ConvertOption[];
+  defaultOutputDir: string;
+  remoteConfigured: boolean;
+}
+
+export interface ConvertJobRequest {
+  jobId: string;
+  files: string[];
+  action: string;
+  targetFormat: string;
+  quality: ConvertQuality;
+  outputMode?: ConvertOutputMode;
+  resizeMode?: 'none' | 'max_edge' | 'width' | 'height' | 'percent';
+  resizeValue?: number;
+  stripExif?: boolean;
+  pageRange?: string;
+  rotateAngle?: 90 | 180 | 270;
+  archiveLevel?: 'store' | 'fast' | 'normal' | 'max';
+  archiveName?: string;
+  sheetName?: string;
+}
+
+export interface LinkJobRequest {
+  jobId: string;
+  url: string;
+  preset: 'auto' | 'mp4' | 'mp4_compat' | 'mp3' | 'wav' | 'flac' | 'thumbnail' | 'subtitles' | 'direct';
+  quality: ConvertQuality;
+  resolution?: number;
+  startTime?: string;
+  endTime?: string;
+  postConvertFormat?: string;
+  outputMode?: ConvertOutputMode;
+}
+
+export interface ConvertProgressEvent {
+  jobId: string;
+  percent: number;
+  detail: string;
+  status: 'running' | 'done' | 'error' | 'cancelled';
+}
+
+export interface ConvertJobResult {
+  jobId: string;
+  outputs: string[];
+  primaryOutput: string;
+  note: string;
+  engine: 'local' | 'remote' | 'direct-download';
+  outputBytes: number;
+}
+
+export interface ServerHealthResult {
+  online: boolean;
+  url: string;
+  message: string;
+  capabilities: string[];
+}
+
+export interface ConvertQueueItem {
   id: string;
   mode: 'file' | 'link';
-  file?: FileEntry;
+  title: string;
+  sourceFiles?: FileEntry[];
   url?: string;
+  action: string;
   targetFormat: string;
-  quality: 'lossless' | 'balanced' | 'compact';
-  status: 'ready' | 'queued';
+  quality: ConvertQuality;
+  engine: 'local' | 'remote' | 'direct-download';
+  status: ConvertJobStatus;
+  percent: number;
+  detail: string;
+  primaryOutput?: string;
+  outputs?: string[];
+  outputBytes?: number;
+  createdAt: number;
 }

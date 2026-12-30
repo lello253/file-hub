@@ -9,7 +9,7 @@ use crate::models::{
     Breadcrumb, DirectoryListing, FileEntry, FileOperationResult, PermissionStatus, StorageStats,
 };
 
-fn sanitize_within_root(root: &Path, candidate: &str) -> Result<PathBuf, String> {
+pub(crate) fn sanitize_within_root(root: &Path, candidate: &str) -> Result<PathBuf, String> {
     let raw = if candidate.trim().is_empty() || candidate == "/" {
         root.to_path_buf()
     } else {

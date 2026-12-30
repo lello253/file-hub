@@ -1,15 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   ActiveTab,
-  ConvertJobDraft,
+  ConverterSettings,
+  ConvertJobRequest,
+  ConvertOption,
+  ConvertQueueItem,
   DirectoryListing,
   ExplorerViewMode,
   FileCategory,
   FileEntry,
+  LinkJobRequest,
   PermissionStatus,
+  ServerHealthResult,
   StorageStats,
 } from './types/fileHub';
 import { fileHubApi } from './lib/tauriBridge';
+import { renderSvgToPngBytes } from './lib/svgRasterizer';
 import { PermissionGate } from './components/PermissionGate';
 import { Sidebar } from './components/Sidebar';
 import { SmartInboxView } from './components/SmartInboxView';
@@ -54,9 +60,16 @@ export default function App() {
   const [focusedEntry, setFocusedEntry] = useState<FileEntry | null>(null);
   const lastSelectedIndexRef = useRef<number | null>(null);
 
-  // Convert module state
-  const [stagedConvertFile, setStagedConvertFile] = useState<FileEntry | null>(null);
-  const [convertQueue, setConvertQueue] = useState<ConvertJobDraft[]>([]);
+  // MORPH Convert module state
+  const [stagedConvertFiles, setStagedConvertFiles] = useState<FileEntry[]>([]);
+  const [convertQueue, setConvertQueue] = useState<ConvertQueueItem[]>([]);
+  const [converterSettings, setConverterSettings] = useState<ConverterSettings>({
+    outputMode: 'converted_folder',
+    customOutputDir: '',
+    remoteServerUrl: '',
+    remoteApiKey: '',
+  });
+  const [serverHealth, setServerHealth] = useState<ServerHealthResult | null>(null);
 
   // Overlays: Context Menu, Modals, Toast
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
@@ -234,11 +247,356 @@ export default function App() {
     [loadDirectory, showToast],
   );
 
+  // Load MORPH converter settings and subscribe to live backend progress events
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    fileHubApi
+      .getConverterSettings()
+      .then((s) => {
+        setConverterSettings(s);
+        if (s.remoteServerUrl.trim()) {
+          fileHubApi
+            .testRemoteServer(s.remoteServerUrl, s.remoteApiKey)
+            .then(setServerHealth)
+            .catch(() => {});
+        }
+      })
+      .catch(() => {});
+
+    fileHubApi
+      .onConvertProgress((ev) => {
+        setConvertQueue((prev) =>
+          prev.map((item) => {
+            if (item.id !== ev.jobId) return item;
+            // Don't regress a job that already resolved via promise
+            if (item.status === 'done' && ev.status === 'running') return item;
+            return {
+              ...item,
+              percent: Math.max(item.percent, ev.percent),
+              detail: ev.detail || item.detail,
+              status: ev.status,
+            };
+          }),
+        );
+      })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
   const handleConvertEntry = useCallback(
     (entry: FileEntry) => {
-      setStagedConvertFile(entry);
+      // If multiple files are selected in Explorer and the user right-clicked one of them, stage the whole batch!
+      if (activeTab === 'explorer' && selectedPaths.size > 1 && selectedPaths.has(entry.path)) {
+        const pool = [
+          ...(listing?.entries ?? []),
+          ...(explorerSearchResults ?? []),
+          ...(stats?.cleanup.largeFiles ?? []),
+          ...(stats?.cleanup.oldApks ?? []),
+        ];
+        const byPath = new Map<string, FileEntry>();
+        pool.forEach((p) => byPath.set(p.path, p));
+        const batch = Array.from(selectedPaths)
+          .map((p) => byPath.get(p))
+          .filter((x): x is FileEntry => Boolean(x));
+        if (batch.length > 0) {
+          setStagedConvertFiles(batch);
+          setActiveTab('convert');
+          showToast(`${batch.length} elementi pronti in Converti`);
+          return;
+        }
+      }
+
+      setStagedConvertFiles([entry]);
       setActiveTab('convert');
       showToast(`"${entry.name}" pronto in Converti`);
+    },
+    [
+      activeTab,
+      explorerSearchResults,
+      listing?.entries,
+      selectedPaths,
+      showToast,
+      stats?.cleanup.largeFiles,
+      stats?.cleanup.oldApks,
+    ],
+  );
+
+  const handleToggleStagedFile = useCallback((entry: FileEntry) => {
+    setStagedConvertFiles((prev) =>
+      prev.some((f) => f.path === entry.path)
+        ? prev.filter((f) => f.path !== entry.path)
+        : [...prev, entry],
+    );
+  }, []);
+
+  const refreshInboxAfterConvert = useCallback(async () => {
+    window.setTimeout(async () => {
+      try {
+        const [nextStats, nextInbox] = await Promise.all([
+          fileHubApi.getStorageStats(),
+          inboxSearch.trim()
+            ? fileHubApi.searchFiles(inboxSearch, inboxCategory).then((r) => r.filter((e) => !e.isDir))
+            : fileHubApi.getSmartInbox(120, inboxCategory),
+        ]);
+        setStats(nextStats);
+        setInboxEntries(nextInbox);
+      } catch {
+        // Ignore background refresh errors
+      }
+    }, 350);
+  }, [inboxCategory, inboxSearch]);
+
+  const handleStartFileConvert = useCallback(
+    async (
+      req: Omit<ConvertJobRequest, 'jobId'>,
+      option: ConvertOption,
+      sourceFiles: FileEntry[],
+      svgResolutionPx?: number,
+    ) => {
+      const jobId = `job-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const title =
+        sourceFiles.length === 1
+          ? sourceFiles[0].name
+          : `${sourceFiles[0].name} (+${sourceFiles.length - 1})`;
+
+      const newItem: ConvertQueueItem = {
+        id: jobId,
+        mode: 'file',
+        title,
+        sourceFiles,
+        action: req.action,
+        targetFormat: option.label,
+        quality: req.quality,
+        engine: option.engine,
+        status: 'running',
+        percent: 5,
+        detail: option.engine === 'remote' ? 'Invio al server Debian...' : 'Elaborazione locale...',
+        createdAt: Date.now(),
+      };
+      setConvertQueue((prev) => [newItem, ...prev]);
+
+      try {
+        let res;
+        if (req.action === 'svg_png') {
+          const px = svgResolutionPx ?? 1024;
+          const allOutputs: string[] = [];
+          let totalBytes = 0;
+          for (let i = 0; i < sourceFiles.length; i++) {
+            const sf = sourceFiles[i];
+            setConvertQueue((prev) =>
+              prev.map((it) =>
+                it.id === jobId
+                  ? {
+                      ...it,
+                      percent: Math.round(((i + 0.3) / sourceFiles.length) * 90),
+                      detail: `Rendering SVG ${sf.name} (${px}px)...`,
+                    }
+                  : it,
+              ),
+            );
+            const svgText = await fileHubApi.readTextForConvert(sf.path);
+            const pngBytes = await renderSvgToPngBytes(svgText, px);
+            const saved = await fileHubApi.saveSvgPng(
+              jobId,
+              sf.path,
+              pngBytes,
+              `_${px}px`,
+              req.outputMode,
+            );
+            allOutputs.push(...saved.outputs);
+            totalBytes += saved.outputBytes;
+          }
+          res = {
+            jobId,
+            outputs: allOutputs,
+            primaryOutput: allOutputs[0] ?? '',
+            note: `SVG esportato in PNG ${px}px (${allOutputs.length})`,
+            engine: 'local' as const,
+            outputBytes: totalBytes,
+          };
+        } else {
+          res = await fileHubApi.startConvertJob({ ...req, jobId });
+        }
+
+        setConvertQueue((prev) =>
+          prev.map((it) =>
+            it.id === jobId
+              ? {
+                  ...it,
+                  status: 'done',
+                  percent: 100,
+                  detail: res.note,
+                  primaryOutput: res.primaryOutput,
+                  outputs: res.outputs,
+                  outputBytes: res.outputBytes,
+                  engine: res.engine,
+                }
+              : it,
+          ),
+        );
+        showToast(`${title} → ${option.label} completato`);
+        refreshInboxAfterConvert();
+      } catch (err) {
+        const msg = String(err);
+        const wasCancelled = msg.toLowerCase().includes('annullat');
+        setConvertQueue((prev) =>
+          prev.map((it) =>
+            it.id === jobId
+              ? {
+                  ...it,
+                  status: wasCancelled ? 'cancelled' : 'error',
+                  detail: msg,
+                }
+              : it,
+          ),
+        );
+        if (!wasCancelled) {
+          showToast(msg, 'error');
+        }
+      }
+    },
+    [refreshInboxAfterConvert, showToast],
+  );
+
+  const handleStartLinkConvert = useCallback(
+    async (req: Omit<LinkJobRequest, 'jobId'>) => {
+      const jobId = `link-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const shortUrl = req.url.replace(/^https?:\/\//i, '');
+      const title = shortUrl.length > 46 ? `${shortUrl.slice(0, 46)}…` : shortUrl;
+      const isDirect = req.preset === 'direct' || !converterSettings.remoteServerUrl.trim();
+
+      const newItem: ConvertQueueItem = {
+        id: jobId,
+        mode: 'link',
+        title,
+        url: req.url,
+        action: req.preset,
+        targetFormat: req.preset === 'direct' ? 'FILE' : req.preset.toUpperCase(),
+        quality: req.quality,
+        engine: isDirect ? 'direct-download' : 'remote',
+        status: 'running',
+        percent: 5,
+        detail: isDirect ? 'Download diretto...' : 'Connessione al server Debian...',
+        createdAt: Date.now(),
+      };
+      setConvertQueue((prev) => [newItem, ...prev]);
+
+      try {
+        const res = await fileHubApi.startLinkJob({ ...req, jobId });
+        setConvertQueue((prev) =>
+          prev.map((it) =>
+            it.id === jobId
+              ? {
+                  ...it,
+                  status: 'done',
+                  percent: 100,
+                  detail: res.note,
+                  primaryOutput: res.primaryOutput,
+                  outputs: res.outputs,
+                  outputBytes: res.outputBytes,
+                  engine: res.engine,
+                }
+              : it,
+          ),
+        );
+        showToast(res.note);
+        refreshInboxAfterConvert();
+      } catch (err) {
+        const msg = String(err);
+        const wasCancelled = msg.toLowerCase().includes('annullat');
+        setConvertQueue((prev) =>
+          prev.map((it) =>
+            it.id === jobId
+              ? {
+                  ...it,
+                  status: wasCancelled ? 'cancelled' : 'error',
+                  detail: msg,
+                }
+              : it,
+          ),
+        );
+        if (!wasCancelled) {
+          showToast(msg, 'error');
+        }
+      }
+    },
+    [converterSettings.remoteServerUrl, refreshInboxAfterConvert, showToast],
+  );
+
+  const handleCancelConvertJob = useCallback(async (jobId: string) => {
+    setConvertQueue((prev) =>
+      prev.map((it) =>
+        it.id === jobId ? { ...it, status: 'cancelled', detail: 'Annullamento in corso...' } : it,
+      ),
+    );
+    await fileHubApi.cancelConvertJob(jobId).catch(() => {});
+  }, []);
+
+  const handleOpenConvertedPath = useCallback(
+    async (outputPath: string) => {
+      try {
+        // If output is an extracted directory, open it directly in Explorer
+        if (!outputPath.split('/').pop()?.includes('.')) {
+          setActiveTab('explorer');
+          setCleanupMode(false);
+          setExplorerSearch('');
+          await loadDirectory(outputPath, true);
+          return;
+        }
+        const res = await fileHubApi.openFileNative(outputPath);
+        showToast(res.message);
+      } catch (err) {
+        showToast(`Impossibile aprire: ${String(err)}`, 'error');
+      }
+    },
+    [loadDirectory, showToast],
+  );
+
+  const handleRevealOutputPath = useCallback(
+    async (outputPath: string) => {
+      const normalized = outputPath.replace(/\\/g, '/');
+      const lastSlash = normalized.lastIndexOf('/');
+      const parentDir = lastSlash > 0 ? normalized.slice(0, lastSlash) : stats?.rootPath ?? '/storage/emulated/0';
+      setActiveTab('explorer');
+      setCleanupMode(false);
+      setExplorerSearch('');
+      await loadDirectory(parentDir, true);
+      setSelectedPaths(new Set([outputPath]));
+    },
+    [loadDirectory, stats?.rootPath],
+  );
+
+  const handleSaveConverterSettings = useCallback(
+    async (next: ConverterSettings) => {
+      try {
+        const saved = await fileHubApi.saveConverterSettings(next);
+        setConverterSettings(saved);
+        showToast('Impostazioni Converti salvate');
+        if (saved.remoteServerUrl.trim()) {
+          const health = await fileHubApi.testRemoteServer(saved.remoteServerUrl, saved.remoteApiKey);
+          setServerHealth(health);
+        } else {
+          setServerHealth(null);
+        }
+      } catch (err) {
+        showToast(String(err), 'error');
+      }
+    },
+    [showToast],
+  );
+
+  const handleTestRemoteServer = useCallback(
+    async (url: string, apiKey?: string): Promise<ServerHealthResult> => {
+      const res = await fileHubApi.testRemoteServer(url, apiKey);
+      setServerHealth(res);
+      showToast(res.message, res.online ? 'info' : 'error');
+      return res;
     },
     [showToast],
   );
@@ -607,20 +965,28 @@ export default function App() {
 
             {activeTab === 'convert' && (
               <ConvertView
-                stagedFile={stagedConvertFile}
+                stagedFiles={stagedConvertFiles}
                 recentFiles={inboxEntries}
                 queue={convertQueue}
-                onPickFile={(entry) => setStagedConvertFile(entry)}
-                onAddJob={(draft) => {
-                  setConvertQueue((prev) => [
-                    { ...draft, id: `${Date.now()}-${Math.random()}`, status: 'queued' },
-                    ...prev,
-                  ]);
-                  showToast(`Aggiunto alla coda di conversione (${draft.targetFormat})`);
-                }}
+                settings={converterSettings}
+                serverHealth={serverHealth}
+                onSetStagedFiles={setStagedConvertFiles}
+                onToggleStagedFile={handleToggleStagedFile}
+                onStartFileConvert={handleStartFileConvert}
+                onStartLinkConvert={handleStartLinkConvert}
+                onCancelJob={handleCancelConvertJob}
                 onRemoveJob={(id) =>
                   setConvertQueue((prev) => prev.filter((item) => item.id !== id))
                 }
+                onClearCompleted={() =>
+                  setConvertQueue((prev) =>
+                    prev.filter((item) => item.status === 'running' || item.status === 'queued'),
+                  )
+                }
+                onOpenOutput={handleOpenConvertedPath}
+                onRevealOutput={handleRevealOutputPath}
+                onSaveSettings={handleSaveConverterSettings}
+                onTestServer={handleTestRemoteServer}
               />
             )}
           </div>

@@ -406,16 +406,15 @@ pub fn build_file_entry(
 
 pub fn classify_category(ext: &str) -> &'static str {
     match ext {
-        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "md" | "rtf"
-        | "odt" | "ods" | "odp" | "csv" | "epub" | "json" | "xml" | "html" | "yaml" | "yml" => {
-            "document"
-        }
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "md" | "markdown"
+        | "rtf" | "odt" | "ods" | "odp" | "csv" | "epub" | "json" | "xml" | "html" | "yaml"
+        | "yml" | "toml" | "srt" | "vtt" => "document",
         "jpg" | "jpeg" | "png" | "webp" | "gif" | "heic" | "heif" | "bmp" | "svg" | "avif"
-        | "dng" | "raw" | "ico" => "image",
+        | "dng" | "raw" | "ico" | "tif" | "tiff" => "image",
         "mp4" | "mkv" | "mov" | "avi" | "webm" | "m4v" | "3gp" | "flv" | "ts" => "video",
         "mp3" | "flac" | "wav" | "m4a" | "ogg" | "aac" | "opus" | "wma" => "audio",
         "apk" | "apks" | "xapk" | "aab" => "apk",
-        "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "zst" | "iso" => "archive",
+        "zip" | "rar" | "7z" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "iso" => "archive",
         _ => "other",
     }
 }

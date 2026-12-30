@@ -75,17 +75,13 @@ export function ContextMenu({
       onClick: () => onOpen(menu.entry),
       accent: 'text-slate-100',
     },
-    ...(!menu.entry.isDir
-      ? [
-          {
-            label: 'Converti...',
-            shortcut: 'Hub',
-            icon: ArrowLeftRight,
-            onClick: () => onConvert(menu.entry),
-            accent: 'text-teal-200',
-          },
-        ]
-      : []),
+    {
+      label: menu.entry.isDir ? 'Comprimi in archivio...' : 'Converti...',
+      shortcut: 'MORPH',
+      icon: ArrowLeftRight,
+      onClick: () => onConvert(menu.entry),
+      accent: 'text-teal-200',
+    },
     ...(menu.showRevealInExplorer && onRevealInExplorer
       ? [
           {
