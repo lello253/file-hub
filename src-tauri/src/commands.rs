@@ -173,7 +173,7 @@ pub async fn list_directory(
     let root = state.storage_root.clone();
     let target_clone = target.clone();
 
-    let entries = tokio::task::spawn_blocking(move || -> Result<Vec<FileEntry>, String> {
+    let entries = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<FileEntry>, String> {
         let read_dir = fs::read_dir(&target_clone)
             .map_err(|e| format!("Impossibile leggere la cartella: {e}"))?;
 

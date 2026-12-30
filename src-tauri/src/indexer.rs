@@ -55,7 +55,7 @@ impl FileHubState {
     /// Starts an asynchronous background scan of the storage root and populates the in-memory index.
     pub fn spawn_background_index(&self) {
         let state = self.clone();
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             if let Err(err) = state.rebuild_index().await {
                 log::warn!("Background indexing warning: {err}");
             }
@@ -69,7 +69,7 @@ impl FileHubState {
         }
 
         let root = self.storage_root.clone();
-        let scan_result = tokio::task::spawn_blocking(move || scan_storage_sync(&root))
+        let scan_result = tauri::async_runtime::spawn_blocking(move || scan_storage_sync(&root))
             .await
             .map_err(|e| format!("Scanner join error: {e}"))?;
 

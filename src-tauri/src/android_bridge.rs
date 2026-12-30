@@ -1,6 +1,9 @@
 use std::path::Path;
 
 #[cfg(target_os = "android")]
+use std::mem::ManuallyDrop;
+
+#[cfg(target_os = "android")]
 use jni::{objects::JObject, JavaVM};
 
 #[cfg(target_os = "android")]
@@ -25,10 +28,12 @@ pub fn check_android_all_files_access(storage_root: &Path) -> (bool, Option<i32>
         let mut env = vm
             .attach_current_thread()
             .map_err(|e| format!("JNI attach error: {e}"))?;
-        let activity = unsafe { JObject::from_raw(obj_ptr.cast()) };
+        // ManuallyDrop guarantees we NEVER call DeleteLocalRef on Android's global context ref,
+        // even on early error returns.
+        let activity = ManuallyDrop::new(unsafe { JObject::from_raw(obj_ptr.cast()) });
 
         let granted = env
-            .call_method(&activity, "checkAllFilesAccess", "()Z", &[])
+            .call_method(&*activity, "checkAllFilesAccess", "()Z", &[])
             .and_then(|v| v.z())
             .map_err(|e| {
                 let _ = env.exception_clear();
@@ -36,13 +41,11 @@ pub fn check_android_all_files_access(storage_root: &Path) -> (bool, Option<i32>
             })?;
 
         let api_level = env
-            .call_method(&activity, "getAndroidApiLevel", "()I", &[])
+            .call_method(&*activity, "getAndroidApiLevel", "()I", &[])
             .and_then(|v| v.i())
             .ok();
         let _ = env.exception_clear();
 
-        // Do not drop borrowed global context pointer
-        std::mem::forget(activity);
         Ok((granted, api_level))
     })();
 
@@ -63,18 +66,14 @@ pub fn request_android_all_files_access() -> Result<bool, String> {
     let mut env = vm
         .attach_current_thread()
         .map_err(|e| format!("JNI attach error: {e}"))?;
-    let activity = unsafe { JObject::from_raw(obj_ptr.cast()) };
+    let activity = ManuallyDrop::new(unsafe { JObject::from_raw(obj_ptr.cast()) });
 
-    let result = env
-        .call_method(&activity, "requestAllFilesAccess", "()Z", &[])
+    env.call_method(&*activity, "requestAllFilesAccess", "()Z", &[])
         .and_then(|v| v.z())
         .map_err(|e| {
             let _ = env.exception_clear();
             format!("Impossibile aprire le impostazioni permessi: {e}")
-        });
-
-    std::mem::forget(activity);
-    result
+        })
 }
 
 /// Delegates opening a file to Android's native `Intent.ACTION_VIEW` + `FileProvider`.
@@ -84,7 +83,7 @@ pub fn open_file_via_android_intent(path: &str) -> Result<String, String> {
     let mut env = vm
         .attach_current_thread()
         .map_err(|e| format!("JNI attach error: {e}"))?;
-    let activity = unsafe { JObject::from_raw(obj_ptr.cast()) };
+    let activity = ManuallyDrop::new(unsafe { JObject::from_raw(obj_ptr.cast()) });
 
     let j_path = env
         .new_string(path)
@@ -92,7 +91,7 @@ pub fn open_file_via_android_intent(path: &str) -> Result<String, String> {
 
     let call_res = env
         .call_method(
-            &activity,
+            &*activity,
             "openFileNative",
             "(Ljava/lang/String;)Ljava/lang/String;",
             &[(&j_path).into()],
@@ -111,8 +110,6 @@ pub fn open_file_via_android_intent(path: &str) -> Result<String, String> {
             Err(format!("Errore apertura Intent Android: {e}"))
         }
     };
-
-    std::mem::forget(activity);
 
     match output {
         Ok(msg) if msg == "OK" => Ok("File aperto con l'app di sistema".into()),

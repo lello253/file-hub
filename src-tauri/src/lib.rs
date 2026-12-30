@@ -4,7 +4,6 @@ mod indexer;
 mod models;
 
 use indexer::FileHubState;
-use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -21,10 +20,9 @@ pub fn run() {
                 )?;
             }
 
-            // Kick off initial background storage indexing right on app startup
-            let hub_state = app.state::<FileHubState>();
-            hub_state.spawn_background_index();
-
+            // Do NOT spawn storage indexing synchronously here before WebView loads
+            // or before MANAGE_EXTERNAL_STORAGE is checked; indexing starts cleanly
+            // inside Tauri's async runtime once permission is verified.
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
