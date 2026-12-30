@@ -21,9 +21,19 @@ android {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "com.filehub.tablet"
         minSdk = 26
-        targetSdk = 36
-        versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
-        versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        targetSdk = 35
+        versionCode = tauriProperties.getProperty("tauri.android.versionCode", "2").toInt()
+        versionName = tauriProperties.getProperty("tauri.android.versionName", "0.1.1")
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
+    }
+    packaging {
+        jniLibs {
+            // Required for 16 KB page-size alignment on Android 15/16+ & HyperOS:
+            // store .so uncompressed so the OS can mmap them directly on 16 KB boundaries
+            useLegacyPackaging = false
+        }
     }
     buildTypes {
         getByName("debug") {
@@ -33,6 +43,7 @@ android {
             isJniDebuggable = true
             isMinifyEnabled = false
             packaging {
+                jniLibs.useLegacyPackaging = false
                 jniLibs.keepDebugSymbols.add("*/arm64-v8a/*.so")
                 jniLibs.keepDebugSymbols.add("*/armeabi-v7a/*.so")
                 jniLibs.keepDebugSymbols.add("*/x86/*.so")
@@ -40,9 +51,10 @@ android {
             }
         }
         getByName("release") {
-            optimization {
-               enable = true
-            }
+            // Disable R8 obfuscation/minification so Tauri/Wry/MainActivity JNI methods
+            // remain intact and HyperOS never flags obfuscated DEX as incompatible hardening
+            isMinifyEnabled = false
+            isShrinkResources = false
             proguardFiles(
                 *fileTree(".") {
                   include("**/*.pro")
@@ -74,6 +86,7 @@ dependencies {
     implementation("androidx.webkit:webkit:1.14.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.activity:activity-ktx:1.10.1")
+    implementation("androidx.annotation:annotation:1.9.1")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.lifecycle:lifecycle-process:2.10.0")
     testImplementation("junit:junit:4.13.2")

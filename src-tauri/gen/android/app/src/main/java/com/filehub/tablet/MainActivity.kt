@@ -14,56 +14,76 @@ import android.webkit.MimeTypeMap
 import android.webkit.WebView
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.annotation.Keep
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import java.io.File
 
+@Keep
 class MainActivity : TauriActivity() {
   private var attachedWebView: WebView? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
-    enableEdgeToEdge(
-      statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-      navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
-    )
+    try {
+      enableEdgeToEdge(
+        statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+        navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+      )
+    } catch (_: Throwable) {
+      // Safe fallback if OEM ROM customizes edge-to-edge behavior
+    }
     super.onCreate(savedInstanceState)
   }
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     attachedWebView = webView
-    webView.setBackgroundColor(Color.parseColor("#070A10"))
-    webView.addJavascriptInterface(FileHubNativeBridge(this), "FileHubAndroid")
+    try {
+      webView.setBackgroundColor(Color.parseColor("#070A10"))
+      webView.addJavascriptInterface(FileHubNativeBridge(this), "FileHubAndroid")
+    } catch (_: Throwable) {
+      // Never block WebView boot
+    }
   }
 
   override fun onResume() {
     super.onResume()
-    val granted = checkAllFilesAccess()
-    attachedWebView?.post {
-      attachedWebView?.evaluateJavascript(
-        "window.dispatchEvent(new CustomEvent('filehub:permission-refresh', { detail: { granted: $granted } }));",
-        null
-      )
+    try {
+      val granted = checkAllFilesAccess()
+      attachedWebView?.post {
+        attachedWebView?.evaluateJavascript(
+          "window.dispatchEvent(new CustomEvent('filehub:permission-refresh', { detail: { granted: $granted } }));",
+          null
+        )
+      }
+    } catch (_: Throwable) {
+      // Ignore transient WebView detach during resume
     }
   }
 
+  @Keep
   fun checkAllFilesAccess(): Boolean {
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-      Environment.isExternalStorageManager()
-    } else {
-      val readGranted = ContextCompat.checkSelfPermission(
-        this,
-        Manifest.permission.READ_EXTERNAL_STORAGE
-      ) == PackageManager.PERMISSION_GRANTED
-      val writeGranted = ContextCompat.checkSelfPermission(
-        this,
-        Manifest.permission.WRITE_EXTERNAL_STORAGE
-      ) == PackageManager.PERMISSION_GRANTED
-      readGranted && writeGranted
+    return try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        Environment.isExternalStorageManager()
+      } else {
+        val readGranted = ContextCompat.checkSelfPermission(
+          this,
+          Manifest.permission.READ_EXTERNAL_STORAGE
+        ) == PackageManager.PERMISSION_GRANTED
+        val writeGranted = ContextCompat.checkSelfPermission(
+          this,
+          Manifest.permission.WRITE_EXTERNAL_STORAGE
+        ) == PackageManager.PERMISSION_GRANTED
+        readGranted && writeGranted
+      }
+    } catch (_: Throwable) {
+      false
     }
   }
 
+  @Keep
   fun requestAllFilesAccess(): Boolean {
     runOnUiThread {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -74,10 +94,14 @@ class MainActivity : TauriActivity() {
           }
           startActivity(intent)
         } catch (_: Exception) {
-          val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          try {
+            val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).apply {
+              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(fallback)
+          } catch (_: Exception) {
+            // No handler available
           }
-          startActivity(fallback)
         }
       } else {
         ActivityCompat.requestPermissions(
@@ -93,6 +117,7 @@ class MainActivity : TauriActivity() {
     return true
   }
 
+  @Keep
   fun openFileNative(path: String): String {
     val file = File(path)
     if (!file.exists()) {
@@ -131,7 +156,11 @@ class MainActivity : TauriActivity() {
         try {
           startActivity(viewIntent)
         } catch (_: Exception) {
-          startActivity(chooser)
+          try {
+            startActivity(chooser)
+          } catch (_: Exception) {
+            // Ignore if no app can open file
+          }
         }
       }
       "OK"
@@ -140,8 +169,10 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  @Keep
   fun getAndroidApiLevel(): Int = Build.VERSION.SDK_INT
 
+  @Keep
   private class FileHubNativeBridge(private val activity: MainActivity) {
     @JavascriptInterface
     fun checkAllFilesAccess(): Boolean = activity.checkAllFilesAccess()

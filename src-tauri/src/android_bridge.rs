@@ -3,21 +3,29 @@ use std::path::Path;
 #[cfg(target_os = "android")]
 use jni::{objects::JObject, JavaVM};
 
+#[cfg(target_os = "android")]
+fn get_android_vm_and_ctx() -> Result<(JavaVM, *mut std::ffi::c_void), String> {
+    let ctx = ndk_context::android_context();
+    let vm_ptr = ctx.vm();
+    let obj_ptr = ctx.context();
+    if vm_ptr.is_null() || obj_ptr.is_null() {
+        return Err("Android ndk_context non ancora inizializzato".into());
+    }
+    let vm = unsafe { JavaVM::from_raw(vm_ptr.cast()) }
+        .map_err(|e| format!("JavaVM init error: {e}"))?;
+    Ok((vm, obj_ptr))
+}
+
 /// Checks if All Files Access is granted on Android via MainActivity JNI bridge.
 /// Falls back to probing `/storage/emulated/0` readability if JNI context is unavailable.
 #[cfg(target_os = "android")]
 pub fn check_android_all_files_access(storage_root: &Path) -> (bool, Option<i32>) {
     let jni_result = (|| -> Result<(bool, Option<i32>), String> {
-        let ctx = ndk_context::android_context();
-        let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }
-            .map_err(|e| format!("JavaVM init error: {e}"))?;
+        let (vm, obj_ptr) = get_android_vm_and_ctx()?;
         let mut env = vm
             .attach_current_thread()
             .map_err(|e| format!("JNI attach error: {e}"))?;
-        let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
-        if activity.is_null() {
-            return Err("Android context is null".into());
-        }
+        let activity = unsafe { JObject::from_raw(obj_ptr.cast()) };
 
         let granted = env
             .call_method(&activity, "checkAllFilesAccess", "()Z", &[])
@@ -33,7 +41,7 @@ pub fn check_android_all_files_access(storage_root: &Path) -> (bool, Option<i32>
             .ok();
         let _ = env.exception_clear();
 
-        // Important: do not drop global/borrowed context reference
+        // Do not drop borrowed global context pointer
         std::mem::forget(activity);
         Ok((granted, api_level))
     })();
@@ -51,16 +59,11 @@ pub fn check_android_all_files_access(storage_root: &Path) -> (bool, Option<i32>
 /// Triggers Android Settings -> All Files Access for this application via MainActivity.
 #[cfg(target_os = "android")]
 pub fn request_android_all_files_access() -> Result<bool, String> {
-    let ctx = ndk_context::android_context();
-    let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }
-        .map_err(|e| format!("JavaVM init error: {e}"))?;
+    let (vm, obj_ptr) = get_android_vm_and_ctx()?;
     let mut env = vm
         .attach_current_thread()
         .map_err(|e| format!("JNI attach error: {e}"))?;
-    let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
-    if activity.is_null() {
-        return Err("Android context non disponibile".into());
-    }
+    let activity = unsafe { JObject::from_raw(obj_ptr.cast()) };
 
     let result = env
         .call_method(&activity, "requestAllFilesAccess", "()Z", &[])
@@ -77,16 +80,11 @@ pub fn request_android_all_files_access() -> Result<bool, String> {
 /// Delegates opening a file to Android's native `Intent.ACTION_VIEW` + `FileProvider`.
 #[cfg(target_os = "android")]
 pub fn open_file_via_android_intent(path: &str) -> Result<String, String> {
-    let ctx = ndk_context::android_context();
-    let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }
-        .map_err(|e| format!("JavaVM init error: {e}"))?;
+    let (vm, obj_ptr) = get_android_vm_and_ctx()?;
     let mut env = vm
         .attach_current_thread()
         .map_err(|e| format!("JNI attach error: {e}"))?;
-    let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
-    if activity.is_null() {
-        return Err("Android context non disponibile".into());
-    }
+    let activity = unsafe { JObject::from_raw(obj_ptr.cast()) };
 
     let j_path = env
         .new_string(path)
